@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IoT Message Display</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>IoT Message Display</h1>
+  <p id="status" role="status">Connecting...</p>
+  <div class="screen"><pre id="preview"></pre></div>
+  <p class="note">Preview. No ESP32? <a href="display.html" target="_blank">Open the virtual display</a> and send it a message.</p>
+  <form id="form">
+    <label for="text">Message</label>
+    <input id="text" maxlength="50" autocomplete="off" placeholder="Welcome to class">
+    <div class="note"><span id="count">0</span> / 50</div>
+    <div class="row">
+      <button id="send" disabled>Send message</button>
+      <button id="clear" type="button" class="second" disabled>Clear screen</button>
+    </div>
+  </form>
+  <p id="result" role="status"></p>
+  <section id="recent-box" hidden>
+    <h2>Recent messages</h2>
+    <ul id="recent"></ul>
+  </section>
+  <h2>Settings</h2>
+  <label for="id">Display ID</label>
+  <input id="id" autocomplete="off" spellcheck="false">
+  <label for="code">Secret code</label>
+  <input id="code" autocomplete="off" spellcheck="false">
+  <p id="settings-error" role="alert"></p>
+  <p class="note">Use the same two values on the display. The code stops other people from posting to it, but messages travel through a public service and can be read, so don't send anything private.</p>
+</main>
+<script src="mqtt.min.js"></script>
+<script src="common.js"></script>
+<script>
+let connected = false, displayStatus = "", waitingFor = null, timer = null, lastTime = 0;
+let recent = [];
+try { recent = JSON.parse(store.get("recent")) || []; } catch {}
+const client = mqtt.connect(BROKER);
+
+function refresh() {
+  $("status").textContent = !connected ? "Connecting..."
+    : displayStatus === "online" ? "Display is online" : "Display is offline";
+  $("send").disabled = !connected || !$("text").value.trim();
+  $("clear").disabled = !connected;
+}
+function subscribe() { client.subscribe([topic("status"), topic("shown")]); }
+
+client.on("connect", () => { connected = true; subscribe(); refresh(); });
+client.on("close", () => { connected = false; displayStatus = ""; refresh(); });
+client.on("message", (t, data) => {
+  const value = data.toString();
+  if (t === topic("status")) { displayStatus = value; refresh(); }
+  // Only say it was displayed when the display itself confirms it.
+  if (t === topic("shown") && value === waitingFor) {
+    clearTimeout(timer); waitingFor = null;
+    $("result").textContent = "Done. The display has confirmed it.";
+  }
+});
+
+async function send(text) {
+  if (!connected) return;
+  if (/[^\x20-\x7E]/.test(text)) {
+    $("result").textContent = "Please use English letters, numbers and symbols only (no emoji).";
+    return;
+  }
+  lastTime = Math.max(Date.now(), lastTime + 1);
+  const time = String(lastTime);
+  const signature = await sign(`${time}|${text}`);
+  waitingFor = time;
+  $("result").textContent = "Sending...";
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    waitingFor = null;
+    $("result").textContent = displayStatus === "online"
+      ? "The display did not confirm it. Check that the secret code matches."
+      : "The display is offline. It should get the message when it reconnects.";
+  }, 6000);
+  // retain: the broker keeps the last message for a display that is offline
+  client.publish(topic("message"), `${signature}|${time}|${text}`, { retain: true, qos: 1 });
+  if (text) {
+    recent = [text, ...recent.filter(r => r !== text)].slice(0, 5);
+    store.set("recent", JSON.stringify(recent));
+    drawRecent();
+  }
+}
+function drawRecent() {
+  $("recent-box").hidden = !recent.length;
+  $("recent").replaceChildren(...recent.map(text => {
+    const item = document.createElement("li"), button = document.createElement("button");
+    button.className = "second";
+    button.textContent = text;
+    button.setAttribute("aria-label", "Send again: " + text);
+    button.onclick = () => send(text);
+    item.append(button);
+    return item;
+  }));
+}
+$("text").addEventListener("input", () => {
+  $("count").textContent = $("text").value.length;
+  drawScreen($("preview"), $("text").value);
+  refresh();
+});
+$("form").addEventListener("submit", e => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (text) send(text);
+});
+$("clear").addEventListener("click", () => send(""));
+setupSettings(oldId => {
+  client.unsubscribe([`message-display/${oldId}/status`, `message-display/${oldId}/shown`]);
+  displayStatus = ""; waitingFor = null; clearTimeout(timer);
+  $("result").textContent = "";
+  if (connected) subscribe();
+  refresh();
+});
+drawRecent();
+</script>
+</body>
+</html>

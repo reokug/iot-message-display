@@ -1,0 +1,20 @@
+name: Check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test message handling
+        run: g++ -std=c++11 -Wall tests/test_message.cpp -o test && ./test
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Compile for ESP32
+        run: |
+          export ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32
+          arduino-cli lib install PubSubClient "Adafruit GFX Library" "Adafruit SSD1306"
+          cp sketch/config.example.h sketch/config.h
+          arduino-cli compile --fqbn esp32:esp32:esp32 sketch

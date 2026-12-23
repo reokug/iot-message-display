@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Virtual display</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>Virtual display</h1>
+  <p id="status" role="status">Connecting...</p>
+  <div class="screen"><pre id="screen" aria-live="polite"></pre></div>
+  <p class="note">A simulated screen in the browser, not a real ESP32. It follows the same rules as the board. Keep it open and send a message from the <a href="index.html" target="_blank">sender page</a>.</p>
+  <p id="log" class="note" role="status"></p>
+  <h2>Settings</h2>
+  <p class="note">On another phone or computer, enter the same values as the sender page.</p>
+  <label for="id">Display ID</label>
+  <input id="id" autocomplete="off" spellcheck="false">
+  <label for="code">Secret code</label>
+  <input id="code" autocomplete="off" spellcheck="false">
+  <p id="settings-error" role="alert"></p>
+</main>
+<script src="mqtt.min.js"></script>
+<script src="common.js"></script>
+<script>
+let client, lastTime;
+
+function start() {
+  lastTime = Number(store.get("last-" + settings.id)) || 0;
+  drawScreen($("screen"), "Ready");
+  // If this page closes, the broker announces "offline" for us.
+  client = mqtt.connect(BROKER, { will: { topic: topic("status"), payload: "offline", retain: true } });
+  client.on("connect", () => {
+    $("status").textContent = "Online";
+    client.publish(topic("status"), "online", { retain: true });
+    client.subscribe(topic("message"));
+  });
+  client.on("close", () => { $("status").textContent = "Connecting..."; });
+  client.on("message", async (t, data) => {
+    const match = /^([0-9a-f]{64})\|(\d{1,15})\|([\x20-\x7E]{0,50})$/.exec(data.toString());
+    if (!match) return void ($("log").textContent = "Ignored a message in the wrong format.");
+    const [, signature, time, text] = match;
+    if (signature !== await sign(`${time}|${text}`))
+      return void ($("log").textContent = "Ignored a message with the wrong secret code.");
+    if (Number(time) < lastTime) return void ($("log").textContent = "Ignored an old message.");
+    lastTime = Number(time);
+    store.set("last-" + settings.id, time);
+    drawScreen($("screen"), text);
+    $("log").textContent = "";
+    client.publish(topic("shown"), time);
+  });
+}
+setupSettings(oldId => {
+  client.publish(`message-display/${oldId}/status`, "offline", { retain: true });
+  client.end();
+  start();
+});
+start();
+</script>
+</body>
+</html>
