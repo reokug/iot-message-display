@@ -46,18 +46,31 @@ void showText(const std::string& text) {
   oled.display();
 }
 
-// Signs "displayId|time|text" with the secret code (HMAC-SHA256).
-std::string sign(const std::string& signedPart) {
-  std::string data = std::string(DISPLAY_ID) + "|" + signedPart;
-  const char* key = SECRET_CODE;
+// SHA-256 hash, returned as 32 raw bytes.
+std::string sha256(const std::string& data) {
   unsigned char hash[32];
-  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
-                  (const unsigned char*)key, strlen(key),
-                  (const unsigned char*)data.data(), data.size(), hash);
+  mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+             (const unsigned char*)data.data(), data.size(), hash);
+  return std::string((const char*)hash, 32);
+}
+
+// Signs "displayId|time|text" with the secret code (HMAC-SHA256, RFC 2104).
+// Written out here because ESP32 core 4.0 removed the ready-made function.
+std::string sign(const std::string& signedPart) {
+  std::string key = SECRET_CODE;
+  if (key.size() > 64) key = sha256(key);
+  key.resize(64, '\0');
+  std::string inner = key, outer = key;
+  for (int i = 0; i < 64; i++) {
+    inner[i] ^= 0x36;
+    outer[i] ^= 0x5c;
+  }
+  std::string hash = sha256(outer + sha256(inner + DISPLAY_ID + "|" + signedPart));
+
   std::string hex;
   char two[3];
-  for (int i = 0; i < 32; i++) {
-    snprintf(two, sizeof(two), "%02x", hash[i]);
+  for (unsigned char c : hash) {
+    snprintf(two, sizeof(two), "%02x", c);
     hex += two;
   }
   return hex;
